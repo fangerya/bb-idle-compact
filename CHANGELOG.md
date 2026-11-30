@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The README now installs from GitHub with a version range so `bb plugin update` takes new releases and keeps settings; an exact tag is pinned.
+
 ## [0.1.2]
 
 ### Fixed
