@@ -72,6 +72,9 @@ Copy speaks in tokens, never dollars: subscription users do not pay per token.
 - Prepare a release on a branch: `npm version X.Y.Z --no-git-tag-version`, put
   the shipped notes under a nonempty `## [X.Y.Z]` section in `CHANGELOG.md`,
   and review through a PR. Verify both lockfile version fields match.
+- Release preparation also sets the README "Install from GitHub" command to the
+  new version's range, `@semver:^X.Y.Z`. Never write an exact `@vX.Y.Z` tag there:
+  BB pins exact tags, so only removing the plugin (and its settings) can change them.
 - Only after the release preparation is merged and publication is authorized,
   tag that commit with `git tag -a vX.Y.Z -m 'Release vX.Y.Z'` and push the tag.
 - `.github/workflows/release.yml` accepts stable `vX.Y.Z` tags included in
