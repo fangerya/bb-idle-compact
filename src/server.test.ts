@@ -35,11 +35,14 @@ function fakeBb() {
     string,
     { parentThreadId: string | null; archivedAt: number | null; latestAttentionAt: number }
   >();
-  /** Thread Inbox's shelf rows, and whether it is installed and answering. */
-  const inbox = {
+  /** A sidebar plugin's shelf rows, and whether it is installed and answering. */
+  const sidebar = (state: "ok" | "missing" | "unreachable" | "broken") => ({
     rows: [] as Record<string, unknown>[],
-    state: "ok" as "ok" | "missing" | "unreachable" | "broken",
-  };
+    state,
+  });
+  const inbox = sidebar("ok");
+  const bbSidebar = sidebar("missing");
+  const sidebars: Record<string, ReturnType<typeof sidebar>> = { "bb-thread-inbox": inbox, "bb-sidebar": bbSidebar };
   const bb = {
     storage: {
       kv: {
@@ -71,24 +74,22 @@ function fakeBb() {
           method: string;
           outputSchema: { parse: (value: unknown) => unknown };
         }) => {
-          if (pluginId !== "bb-thread-inbox" || method !== "listLifecycle" || inbox.state !== "ok") {
+          const target = sidebars[pluginId];
+          if (target === undefined || method !== "listLifecycle" || target.state !== "ok") {
             throw new Error(
-              inbox.state === "unreachable" ? "HTTP 503: plugin not ready" : "HTTP 404: plugin not found",
+              target?.state === "unreachable" ? "HTTP 503: plugin not ready" : "HTTP 404: plugin not found",
             );
           }
-          return outputSchema.parse({ rows: inbox.rows });
+          return outputSchema.parse({ rows: target.rows });
         },
         list: async () => ({
-          plugins:
-            inbox.state === "missing"
-              ? []
-              : [
-                  {
-                    id: "bb-thread-inbox",
-                    enabled: true,
-                    status: inbox.state === "broken" ? "incompatible" : "running",
-                  },
-                ],
+          plugins: Object.entries(sidebars)
+            .filter(([, target]) => target.state !== "missing")
+            .map(([id, target]) => ({
+              id,
+              enabled: true,
+              status: target.state === "broken" ? "incompatible" : "running",
+            })),
         }),
       },
       threads: {
@@ -132,7 +133,7 @@ function fakeBb() {
       attempt: "start-turn",
       thread: { id: "t1", status: thread.status, providerId: "codex" },
     });
-  return { bb, rpc, thread, ancestors, inbox, emit, send, rechecks, kv };
+  return { bb, rpc, thread, ancestors, inbox, bbSidebar, emit, send, rechecks, kv };
 }
 
 describe("server", () => {
@@ -320,6 +321,58 @@ describe("server", () => {
         fake.inbox.state = "unreachable";
       });
       expect(thread.attempts).toBe(0);
+    });
+
+    describe("in BB Sidebar", () => {
+      const inBbSidebar =
+        (...rows: Record<string, unknown>[]) =>
+        (fake: Fake) => {
+          fake.inbox.state = "missing";
+          fake.bbSidebar.state = "ok";
+          fake.bbSidebar.rows = rows;
+        };
+
+      it("does not compact a thread settled there, and does not promise one", async () => {
+        const settled = await idleThread(inBbSidebar(SETTLED));
+        await vi.advanceTimersByTimeAsync(26 * MIN);
+        expect(settled.thread.attempts).toBe(0);
+        expect(await settled.rpc.thread_status?.({ threadId: "t1" })).toEqual({ state: "none" });
+      });
+
+      it("does not compact a child of a thread settled there", async () => {
+        const { thread } = await warmIdle((fake) => {
+          inBbSidebar({ ...SETTLED, threadId: "root" })(fake);
+          fake.thread.parentThreadId = "root";
+          fake.ancestors.set("root", { parentThreadId: null, archivedAt: null, latestAttentionAt: 0 });
+        });
+        expect(thread.attempts).toBe(0);
+      });
+
+      it("compacts as before when it is missing or broken and Thread Inbox is missing", async () => {
+        for (const state of ["missing", "broken"] as const) {
+          const { thread } = await warmIdle((fake) => {
+            fake.inbox.state = "missing";
+            fake.bbSidebar.state = state;
+          });
+          expect(thread.compacted).toEqual(["t1"]);
+        }
+      });
+
+      it("skips the background compaction while it is enabled but does not answer", async () => {
+        const { thread } = await warmIdle((fake) => {
+          fake.inbox.state = "missing";
+          fake.bbSidebar.state = "unreachable";
+        });
+        expect(thread.attempts).toBe(0);
+      });
+
+      it("still skips a thread Thread Inbox filed while BB Sidebar shows it Active", async () => {
+        const { thread } = await warmIdle((fake) => {
+          fake.bbSidebar.state = "ok";
+          fake.inbox.rows = [SETTLED];
+        });
+        expect(thread.attempts).toBe(0);
+      });
     });
 
     it("does not promise a background compaction for a filed thread", async () => {
