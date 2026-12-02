@@ -17,7 +17,6 @@ function fakeBb() {
   const rpc: Record<string, (input: unknown) => Promise<unknown>> = {};
   const hooks = new Map<string, (ctx: unknown) => Promise<unknown>>();
   const rechecks: string[] = [];
-  const logs: string[] = [];
   const thread = {
     status: "idle",
     archivedAt: null as number | null,
@@ -54,7 +53,7 @@ function fakeBb() {
       },
     },
     realtime: { publish: () => {} },
-    log: { info: (message: string) => logs.push(message), warn: (message: string) => logs.push(message) },
+    log: { info: () => {}, warn: () => {} },
     experimental_hooks: {
       on: (name: string, fn: (ctx: unknown) => Promise<unknown>) => hooks.set(name, fn),
       recheck: async (name: string) => {
@@ -134,7 +133,7 @@ function fakeBb() {
       attempt: "start-turn",
       thread: { id: "t1", status: thread.status, providerId: "codex" },
     });
-  return { bb, rpc, thread, ancestors, inbox, bbSidebar, emit, send, rechecks, kv, logs };
+  return { bb, rpc, thread, ancestors, inbox, bbSidebar, emit, send, rechecks, kv };
 }
 
 describe("server", () => {
@@ -230,7 +229,7 @@ describe("server", () => {
     expect(thread.compacted).toEqual([]);
   });
 
-  describe("Thread Inbox shelves", () => {
+  describe("sidebar shelves", () => {
     const SETTLED = { threadId: "t1", settledAt: 1, settledOverride: null, snoozedUntil: null, snoozedAt: null };
     type Fake = ReturnType<typeof fakeBb>;
 
@@ -308,83 +307,69 @@ describe("server", () => {
       }
     });
 
-    it("compacts as before without a working Thread Inbox", async () => {
+    it("compacts as before without a working sidebar", async () => {
       for (const state of ["missing", "broken"] as const) {
         const { thread } = await warmIdle((fake) => {
           fake.inbox.state = state;
+          fake.bbSidebar.state = state;
         });
         expect(thread.compacted).toEqual(["t1"]);
       }
     });
 
-    it("skips the background compaction while an enabled Thread Inbox does not answer", async () => {
-      const { thread } = await warmIdle((fake) => {
-        fake.inbox.state = "unreachable";
+    it.each(["inbox", "bbSidebar"] as const)(
+      "skips warm compaction when %s is enabled but cannot answer",
+      async (sidebar) => {
+        const { thread } = await warmIdle((fake) => {
+          fake[sidebar].state = "unreachable";
+        });
+        expect(thread.attempts).toBe(0);
+      },
+    );
+
+    it("hides the scheduled pill and skips warm compaction for a child filed through its parent in BB Sidebar", async () => {
+      const { thread, rpc } = await idleThread((fake) => {
+        fake.inbox.state = "missing";
+        fake.bbSidebar.state = "ok";
+        fake.thread.parentThreadId = "root";
+        fake.ancestors.set("root", { parentThreadId: null, archivedAt: null, latestAttentionAt: 0 });
+        fake.bbSidebar.rows = [{ ...SETTLED, threadId: "root" }];
       });
+      expect(await rpc.thread_status?.({ threadId: "t1" })).toEqual({ state: "none" });
+      await vi.advanceTimersByTimeAsync(26 * MIN);
       expect(thread.attempts).toBe(0);
     });
 
-    describe("in BB Sidebar", () => {
-      const inBbSidebar =
-        (...rows: Record<string, unknown>[]) =>
-        (fake: Fake) => {
-          fake.inbox.state = "missing";
-          fake.bbSidebar.state = "ok";
-          fake.bbSidebar.rows = rows;
-        };
-
-      it("does not compact a thread settled there, and does not promise one", async () => {
-        const settled = await idleThread(inBbSidebar(SETTLED));
-        await vi.advanceTimersByTimeAsync(26 * MIN);
-        expect(settled.thread.attempts).toBe(0);
-        expect(await settled.rpc.thread_status?.({ threadId: "t1" })).toEqual({ state: "none" });
-      });
-
-      it("does not compact a child of a thread settled there", async () => {
-        const { thread } = await warmIdle((fake) => {
-          inBbSidebar({ ...SETTLED, threadId: "root" })(fake);
-          fake.thread.parentThreadId = "root";
-          fake.ancestors.set("root", { parentThreadId: null, archivedAt: null, latestAttentionAt: 0 });
-        });
-        expect(thread.attempts).toBe(0);
-      });
-
-      it("compacts as before when it is missing or broken and Thread Inbox is missing", async () => {
-        for (const state of ["missing", "broken"] as const) {
-          const { thread } = await warmIdle((fake) => {
-            fake.inbox.state = "missing";
-            fake.bbSidebar.state = state;
-          });
-          expect(thread.compacted).toEqual(["t1"]);
-        }
-      });
-
-      it("skips the background compaction while it is enabled but does not answer", async () => {
-        const { thread } = await warmIdle((fake) => {
-          fake.inbox.state = "missing";
-          fake.bbSidebar.state = "unreachable";
-        });
-        expect(thread.attempts).toBe(0);
-      });
-
-      it("says once for each sidebar that is not running", async () => {
-        const { rpc, logs } = await warmIdle((fake) => {
-          fake.inbox.state = "missing";
-        });
-        await rpc.thread_status?.({ threadId: "t1" });
-        expect(logs.filter((line) => line.includes("is not running")).sort()).toEqual([
-          "bb-sidebar is not running; background compaction does not check its shelves",
-          "bb-thread-inbox is not running; background compaction does not check its shelves",
-        ]);
-      });
-
-      it("still skips a thread Thread Inbox filed while BB Sidebar shows it Active", async () => {
+    it.each(["inbox", "bbSidebar"] as const)(
+      "respects a filing in %s when the other sidebar kept the same thread Active",
+      async (filed) => {
         const { thread } = await warmIdle((fake) => {
           fake.bbSidebar.state = "ok";
-          fake.inbox.rows = [SETTLED];
+          const active = { ...SETTLED, settledAt: null, settledOverride: "active" };
+          fake.inbox.rows = [filed === "inbox" ? SETTLED : active];
+          fake.bbSidebar.rows = [filed === "bbSidebar" ? SETTLED : active];
         });
         expect(thread.attempts).toBe(0);
+      },
+    );
+
+    it("checks missing sidebars once per refresh, reports each once per load and skips ancestor reads", async () => {
+      const { bb, rpc } = await idleThread((fake) => {
+        fake.inbox.state = "missing";
+        fake.thread.parentThreadId = "root";
       });
+      const get = vi.spyOn(bb.sdk.threads, "get");
+      const list = vi.spyOn(bb.sdk.plugins, "list");
+      const info = vi.spyOn(bb.log, "info");
+      for (let refresh = 0; refresh < 2; refresh++) {
+        expect(await rpc.thread_status?.({ threadId: "t1" })).toMatchObject({ state: "scheduled" });
+      }
+      expect(get).not.toHaveBeenCalledWith({ threadId: "root" });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(info.mock.calls.map(([message]) => message).sort()).toEqual([
+        expect.stringContaining("bb-sidebar is not running"),
+        expect.stringContaining("bb-thread-inbox is not running"),
+      ]);
     });
 
     it("does not promise a background compaction for a filed thread", async () => {

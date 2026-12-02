@@ -241,8 +241,9 @@ export default async function plugin(bb: BbPluginApi) {
     if (!verdict.qualifies || verdict.expired) return;
     // The compaction turn would bring a filed thread back to Active and notify.
     // A return compacts it cold instead, once the user is back anyway.
-    if (await inbox.isFiled(threadId)) {
-      bb.log.info(`skipping warm compaction of ${threadId}: filed in Thread Inbox or BB Sidebar`);
+    const skip = await inbox.warmSkipReason(threadId);
+    if (skip !== null) {
+      bb.log.info(`skipping warm compaction of ${threadId}: ${skip}`);
       changed(threadId);
       return;
     }
@@ -347,8 +348,8 @@ export default async function plugin(bb: BbPluginApi) {
       builtinOffer: loaded?.builtinOffer ?? false,
       now: Date.now(),
     });
-    // The warm timer skips a thread filed in Thread Inbox or BB Sidebar; do not promise it.
-    if (status.state === "scheduled" && (await inbox.isFiled(threadId))) return { state: "none" };
+    // The warm timer skips a thread on a sidebar shelf; do not promise it.
+    if (status.state === "scheduled" && (await inbox.warmSkipReason(threadId)) !== null) return { state: "none" };
     return status;
   }
 
