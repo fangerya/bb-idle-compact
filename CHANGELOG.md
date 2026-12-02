@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Stopped compacting threads before expiry that are settled, parked, or snoozed in BB Sidebar, or that sit inside such a thread, as already done for Thread Inbox. The compaction turn brought the thread back to Active. Their pill no longer says "Auto-compacts", and Compact before sending still applies on return. Without BB Sidebar nothing changes.
+- Skip compaction before expiry for threads settled, parked, or snoozed in BB Sidebar and their descendants, as for Thread Inbox.
 
 ### Changed
 
