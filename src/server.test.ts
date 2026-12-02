@@ -17,6 +17,7 @@ function fakeBb() {
   const rpc: Record<string, (input: unknown) => Promise<unknown>> = {};
   const hooks = new Map<string, (ctx: unknown) => Promise<unknown>>();
   const rechecks: string[] = [];
+  const logs: string[] = [];
   const thread = {
     status: "idle",
     archivedAt: null as number | null,
@@ -53,7 +54,7 @@ function fakeBb() {
       },
     },
     realtime: { publish: () => {} },
-    log: { info: () => {}, warn: () => {} },
+    log: { info: (message: string) => logs.push(message), warn: (message: string) => logs.push(message) },
     experimental_hooks: {
       on: (name: string, fn: (ctx: unknown) => Promise<unknown>) => hooks.set(name, fn),
       recheck: async (name: string) => {
@@ -133,7 +134,7 @@ function fakeBb() {
       attempt: "start-turn",
       thread: { id: "t1", status: thread.status, providerId: "codex" },
     });
-  return { bb, rpc, thread, ancestors, inbox, bbSidebar, emit, send, rechecks, kv };
+  return { bb, rpc, thread, ancestors, inbox, bbSidebar, emit, send, rechecks, kv, logs };
 }
 
 describe("server", () => {
@@ -364,6 +365,17 @@ describe("server", () => {
           fake.bbSidebar.state = "unreachable";
         });
         expect(thread.attempts).toBe(0);
+      });
+
+      it("says once for each sidebar that is not running", async () => {
+        const { rpc, logs } = await warmIdle((fake) => {
+          fake.inbox.state = "missing";
+        });
+        await rpc.thread_status?.({ threadId: "t1" });
+        expect(logs.filter((line) => line.includes("is not running")).sort()).toEqual([
+          "bb-sidebar is not running; background compaction does not check its shelves",
+          "bb-thread-inbox is not running; background compaction does not check its shelves",
+        ]);
       });
 
       it("still skips a thread Thread Inbox filed while BB Sidebar shows it Active", async () => {

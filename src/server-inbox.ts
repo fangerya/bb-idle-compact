@@ -34,9 +34,9 @@ const lifecycleSchema = z
 export function createInboxReader(bb: BbPluginApi) {
   // The pill asks on every refresh; say each thing once per load.
   const reported = new Set<string>();
-  function reportOnce(level: "info" | "warn", message: string) {
-    if (reported.has(level)) return;
-    reported.add(level);
+  function reportOnce(key: string, level: "info" | "warn", message: string) {
+    if (reported.has(key)) return;
+    reported.add(key);
     bb.log[level](message);
   }
 
@@ -58,7 +58,7 @@ export function createInboxReader(bb: BbPluginApi) {
       return rows;
     } catch (error) {
       if (!(await inUse(pluginId))) {
-        reportOnce("info", `${pluginId} is not running; background compaction does not check its shelves`);
+        reportOnce(pluginId, "info", `${pluginId} is not running; background compaction does not check its shelves`);
         return [];
       }
       throw error;
@@ -87,6 +87,7 @@ export function createInboxReader(bb: BbPluginApi) {
         rows = await readRows();
       } catch (error) {
         reportOnce(
+          "unreadable",
           "warn",
           `could not read the Thread Inbox or BB Sidebar shelves, skipping background compaction: ${String(error)}`,
         );
